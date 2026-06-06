@@ -1,0 +1,47 @@
+# R
+.Rhistory
+.Rapp.history
+.RData
+.Ruserdata
+.Rproj.user/
+
+# Shiny deployment metadata (local credentials)
+rsconnect/
+
+# Python / unrelated environments
+.venv/
+venv/
+__pycache__/
+
+# System
+.DS_Store
+Thumbs.db
+
+# Temporary & backup
+*.tmp
+*.temp
+*~
+*.bak
+*.backup
+*.log
+
+# IDE
+.vscode/
+.idea/
+*.Rproj
+
+# Archives
+*.tar.gz
+*.zip
+
+# Knitted report artifacts (regenerate from reports/*.Rmd)
+reports/*.html
+reports/*.tex
+reports/*.pdf
+
+# Secrets
+.env
+.env.local
+
+# Cache
+.cache/

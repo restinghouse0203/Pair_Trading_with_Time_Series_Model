@@ -1,0 +1,288 @@
+---
+title: "Pair Trading with Time-Series Model: KO vs PEP (Educational)"
+author: "Tony Au (Github: restinghouse0203)"
+output:
+  html_document:
+    df_print: paged
+    toc: true
+    toc_float: true
+    number_sections: true
+    theme: readable
+  pdf_document:
+    latex_engine: xelatex
+header-includes:
+- \usepackage{amsmath,amssymb,amsthm}
+- \usepackage[numbers]{natbib}
+- \usepackage{alltt}
+- \usepackage{ascmac}
+- \usepackage{inconsolata}
+- \usepackage{fullpage}
+- \usepackage{bm}
+- \usepackage{xcolor}
+fontsize: 11pt
+geometry: margin=1in
+---
+
+\begin{flushright}
+Tony Au (Github: restinghouse0203)
+\end{flushright}
+
+\begin{center}
+{\Large \bf  Pair Trading with Time-Series Model: KO vs PEP}
+\end{center}
+
+\bigskip
+
+\textbf{Educational example — not for trading}
+
+This report contrasts with the validated **BHP vs VALE** case study ([`bhp-vale-analysis.Rmd`](bhp-vale-analysis.Rmd)). Coca-Cola (KO) and PepsiCo (PEP) compete in beverages and often move together in charts, yet they are **fundamentally different businesses**:
+
+- **KO (franchise / concentrate model):** FY2023 net revenue ~\$46.0B; ~69% from concentrate sold to independent bottlers.
+- **PEP (integrated retail + snacks):** FY2023 net revenue ~\$91.5B; ~55% beverages and ~45% Frito-Lay and other foods (~\$24B snack revenue).
+
+**Statistical validation (2001–2007 in-sample):**
+
+| Test | KO / PEP | BHP / VALE (contrast) |
+|------|----------|------------------------|
+| OLS R² | ~0.35 | ~0.99 |
+| ADF on OLS residuals | p ≈ 0.49 (unit root not rejected) | p = 0.01 (stationary) |
+| Johansen trace (r = 0) | 10.85 < 19.96 → **fail to reject** | 47.77 > 19.96 → **reject** |
+| Cointegration rank | **r = 0** (not confirmed) | **r = 1** (confirmed) |
+
+**Lesson:** Sector similarity and visual correlation do **not** imply a tradable stationary spread. We still estimate AR(2) residuals and a VECM with **lag = 2** for pedagogy, but Johansen does not support mean-reversion stat arb on this pair.
+
+\textbf{Project Outline:}
+
+1.  **Data Preparation:** Daily log prices (2001–2007 in-sample).
+2.  **Preliminary Analysis:** OLS, AR(2) residuals, AIC lag reference (0–5).
+3.  **Cointegration Analysis:** Johansen test; VECM with lag = 2 (illustrative only).
+4.  **Strategy & OOS:** In-sample and 2008–2023 backtest to show why validation matters.
+
+# 1. Data Preparation
+
+```{r, message=FALSE, warning=FALSE}
+library(urca)
+library(zoo)
+library(tseries)
+library(vars)
+library(tsDyn)
+
+pair_is <- read.zoo("../data/ko_pep_is.csv", header = TRUE, sep = ",", format = "%Y-%m-%d")
+dates <- as.Date(index(pair_is))
+ko <- as.numeric(log(pair_is[, 1]))
+pep <- as.numeric(log(pair_is[, 2]))
+
+plot(dates, ko, type = "l", col = "red", ylab = "Log Price", xlab = "Date",
+     main = "Log Prices of KO and PEP (2001-2007)", ylim = range(c(ko, pep)))
+lines(dates, pep, col = "blue")
+legend("topleft", legend = c("KO", "PEP"), col = c("red", "blue"), lty = 1)
+```
+
+# 2. Preliminary Analysis
+
+## 2.1 Least-Squares Estimation
+
+```{r}
+m1 <- lm(ko ~ pep)
+summary(m1)
+```
+
+The estimated static relationship is:
+$$
+\hat{\text{ko}} = 1.304 + 0.360 \cdot \text{pep} + \varepsilon, \quad \varepsilon \sim N(0, 0.096^2)
+$$
+
+**Interpretation:** OLS $R^2 = 0.3457$ — far weaker than BHP/VALE (~0.99). Visual comovement does not imply a stationary spread.
+
+## 2.2 Residual Analysis (AR(2))
+
+We retain **AR(2)** for the residual model. AIC for lags 0–5 is reference only.
+
+```{r, message=FALSE, warning=FALSE}
+wt <- m1$residuals
+m3 <- arima(wt, order = c(2, 0, 0), include.mean = FALSE)
+m3
+adf.test(wt, k = 2)
+p1 <- c(1, -m3$coef)
+1 / Mod(polyroot(p1))
+
+aic_ar <- data.frame(
+  lag = 0:5,
+  AIC = sapply(0:5, function(p) {
+    if (p == 0) AIC(lm(wt ~ 1)) else AIC(arima(wt, order = c(p, 0, 0), include.mean = FALSE))
+  })
+)
+knitr::kable(aic_ar, digits = 2, caption = "AIC for AR(p) on OLS residuals (reference; estimation uses lag = 2)")
+```
+
+**Interpretation:** Largest characteristic root ≈ 0.995; ADF p-value ≈ 0.49 — cannot reject a unit root in residuals. Cointegration is not supported at standard levels.
+
+# 3. Cointegration Analysis
+
+## 3.1 Johansen Cointegration Test
+
+```{r, message=FALSE, warning=FALSE}
+xt <- cbind(ko, pep)
+cot <- ca.jo(xt, ecdet = "const", type = "trace", K = 2, spec = "transitory")
+summary(cot)
+co1 <- ca.jo(xt, ecdet = "const", type = "eigen", K = 2, spec = "transitory")
+summary(co1)
+```
+
+**Interpretation:** Trace stat **10.85** < 5% critical **19.96**; max eigen **8.79** < **15.67** — **fail to reject** $H_0\colon r = 0$. There is no confirmed cointegrating rank for 2001–2007.
+
+### Lag order selection (reference — VAR / VECM)
+
+We retain **VECM lag = 2**. `VARselect` for lags 1–5:
+
+```{r, message=FALSE, warning=FALSE}
+var_aic <- VARselect(ts(cbind(ko = ko, pep = pep)), lag.max = 5, type = "const")
+knitr::kable(t(var_aic$criteria), digits = 2,
+             caption = "Information criteria by VAR lag (reference; VECM uses lag = 2)")
+```
+
+## 3.2 Vector Error Correction Model (VECM)
+
+*Illustrative only — Johansen rejects $r \geq 1$. Shown to contrast with BHP/VALE.*
+
+```{r, message=FALSE, warning=FALSE}
+xt_ts <- ts(cbind(ko = ko, pep = pep))
+vecm <- VECM(xt_ts, lag = 2, r = 1, include = "const", estim = "ML", LRinclude = "const")
+summary(vecm)
+plot_ECT(vecm, add.legend = TRUE, legend.location = "topright")
+```
+
+Adjustment coefficients are small and weak; error correction force is not economically meaningful without rank validation.
+
+# 4. Statistical Arbitrage Strategy
+
+## 4.1 Methodology
+
+Spread $w_t = \text{KO}_t - \gamma \cdot \text{PEP}_t$ with thresholds $\mu \pm \sigma_w$. **Warning:** Without Johansen confirmation, in-sample backtests are mechanically misleading.
+
+## 4.2 In-Sample Implementation (2001–2007)
+
+```{r}
+gamma <- coef(m1)[2]
+mu <- mean(ko - gamma * pep)
+w_t <- ko - gamma * pep
+sd_w <- sd(w_t)
+
+upper <- mu + sd_w
+lower <- mu - sd_w
+
+positions <- rep(0, length(w_t))
+for (t in 2:length(w_t)) {
+  if (w_t[t - 1] > upper) positions[t] <- -1
+  else if (w_t[t - 1] < lower) positions[t] <- 1
+  else if (positions[t - 1] != 0 && abs(w_t[t - 1] - mu) < 0.1 * sd_w) positions[t] <- 0
+  else positions[t] <- positions[t - 1]
+}
+
+ret_ko <- c(NA, diff(ko))
+ret_pep <- c(NA, diff(pep))
+ok <- complete.cases(ret_ko, ret_pep, positions)
+strat_ret <- positions[ok] * (ret_ko[ok] - gamma * ret_pep[ok])
+bench_ret <- 0.5 * ret_ko[ok] + 0.5 * ret_pep[ok]
+dates_ret <- dates[ok]
+
+cum_pnl <- cumsum(strat_ret)
+cum_bench <- cumsum(bench_ret)
+pnl <- sum(strat_ret)
+sharpe <- mean(strat_ret) / sd(strat_ret) * sqrt(252)
+max_dd <- min(cum_pnl - cummax(cum_pnl))
+hit_rate <- sum(strat_ret > 0) / length(strat_ret[strat_ret != 0])
+
+cat("In-Sample (2001-2007):\n")
+cat("Strategy PnL:", round(pnl, 4), "| Sharpe:", round(sharpe, 4),
+    "| MaxDD:", round(max_dd, 4), "| Hit rate:", round(hit_rate, 4), "\n")
+
+plot(dates, w_t, type = "l", col = "darkgray", main = "In-Sample Spread (KO - gamma * PEP)",
+     xlab = "Date", ylab = "Spread")
+abline(h = mu, col = "blue", lty = 2)
+abline(h = upper, col = "red", lty = 3)
+abline(h = lower, col = "orange", lty = 3)
+
+plot(dates_ret, cum_pnl, type = "l", col = "blue", lwd = 2,
+     main = "In-Sample Equity Curve vs Benchmark", xlab = "Date", ylab = "Cumulative PnL",
+     ylim = range(c(cum_pnl, cum_bench)))
+lines(dates_ret, cum_bench, col = "black", lty = 2)
+legend("topleft", c("Strategy", "Benchmark (50/50)"), col = c("blue", "black"), lty = c(1, 2))
+grid()
+```
+
+## 4.3 Out-of-Sample Backtest (2008–2023)
+
+Fixed in-sample parameters ($\gamma \approx 0.673$, $\mu \approx 0.259$) applied to `KO_OS.csv` / `PEP_OS.csv`. Returns are aligned with `complete.cases()` to avoid index length mismatches.
+
+```{r, message=FALSE, warning=FALSE}
+ko_os <- read.zoo("../data/KO_OS.csv", header = TRUE, sep = ",", format = "%Y-%m-%d")
+pep_os <- read.zoo("../data/PEP_OS.csv", header = TRUE, sep = ",", format = "%Y-%m-%d")
+os_pair <- merge(ko_os[, 1], pep_os[, 1], all = FALSE)
+colnames(os_pair) <- c("ko", "pep")
+log_os <- log(os_pair)
+dates_os <- as.Date(index(log_os))
+
+gamma_is <- gamma
+mu_is <- mu
+w_os <- as.numeric(log_os$ko - gamma_is * log_os$pep)
+
+positions_os <- rep(0, length(w_os))
+for (t in 2:length(w_os)) {
+  if (w_os[t - 1] > mu_is + sd_w) positions_os[t] <- -1
+  else if (w_os[t - 1] < mu_is - sd_w) positions_os[t] <- 1
+  else if (positions_os[t - 1] != 0 && abs(w_os[t - 1] - mu_is) < 0.1 * sd_w) positions_os[t] <- 0
+  else positions_os[t] <- positions_os[t - 1]
+}
+
+ret_ko_os <- c(NA, diff(as.numeric(log_os$ko)))
+ret_pep_os <- c(NA, diff(as.numeric(log_os$pep)))
+ok_os <- complete.cases(ret_ko_os, ret_pep_os, positions_os)
+strat_ret_os <- positions_os[ok_os] * (ret_ko_os[ok_os] - gamma_is * ret_pep_os[ok_os])
+bench_ret_os <- 0.5 * ret_ko_os[ok_os] + 0.5 * ret_pep_os[ok_os]
+dates_ret_os <- dates_os[ok_os]
+
+cum_pnl_os <- cumsum(strat_ret_os)
+cum_bench_os <- cumsum(bench_ret_os)
+pnl_os <- sum(strat_ret_os)
+sharpe_os <- mean(strat_ret_os) / sd(strat_ret_os) * sqrt(252)
+max_dd_os <- min(cum_pnl_os - cummax(cum_pnl_os))
+
+cat("Out-of-Sample (2008-2023):\n")
+cat("Strategy PnL:", round(pnl_os, 4), "| Sharpe:", round(sharpe_os, 4),
+    "| MaxDD:", round(max_dd_os, 4), "\n")
+
+plot(dates_os, w_os, type = "l", col = "darkgray",
+     main = "Out-of-Sample Spread with Fixed IS Parameters", xlab = "Date", ylab = "Spread")
+abline(h = mu_is, col = "blue", lty = 2)
+abline(h = mu_is + sd_w, col = "red", lty = 3)
+abline(h = mu_is - sd_w, col = "orange", lty = 3)
+
+plot(dates_ret_os, cum_pnl_os, type = "l", col = "blue", lwd = 2,
+     main = "Out-of-Sample Equity Curve", xlab = "Date", ylab = "Cumulative PnL",
+     ylim = range(c(cum_pnl_os, cum_bench_os)))
+lines(dates_ret_os, cum_bench_os, col = "black", lty = 2)
+abline(v = as.Date("2008-09-15"), col = "red", lty = 3)
+abline(v = as.Date("2020-03-23"), col = "orange", lty = 3)
+legend("topleft", c("Strategy", "Benchmark", "2008 Crisis", "COVID-19"),
+       col = c("blue", "black", "red", "orange"), lty = c(1, 2, 3, 3))
+grid()
+```
+
+# 5. Lessons & Contrast with BHP / VALE
+
+| | BHP / VALE | KO / PEP |
+|---|------------|----------|
+| Economic link | Same iron-ore cycle, dual-listed miners | Franchise concentrate vs integrated CPG/snacks |
+| OLS R² | ~0.99 | ~0.35 |
+| Johansen rank | **r = 1** | **r = 0** (not confirmed) |
+| Stat arb suitability | Validated (with OOS caveats) | **Educational counterexample only** |
+
+**Takeaways:**
+
+1. **Test before trading:** Require Johansen rank $r \geq 1$ — never rely on visual correlation alone.
+2. **Fundamental screen:** Pairs with different revenue models often fail cointegration.
+3. **Portfolio flag:** A pair that fails Johansen is a diversification red flag, not a stat-arb opportunity.
+4. **OOS events:** Health/sugar narratives, energy drinks, and PEP's snack portfolio drove earnings apart even when headline correlation looked stable (2008 crisis, COVID-2020).
+
+Interactive exploration: Shiny app pair selector (`source("run.R")` from project root).
