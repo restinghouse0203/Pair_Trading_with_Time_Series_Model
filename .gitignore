@@ -39,6 +39,7 @@ reports/*.html
 reports/*.tex
 reports/*.pdf
 !reports/bhp-vale-analysis.pdf
+!reports/Vector_Error_Correction_model_for_Statistical_Arbitrage.pdf
 
 # Secrets
 .env
