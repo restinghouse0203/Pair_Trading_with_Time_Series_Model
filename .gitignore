@@ -38,6 +38,7 @@ Thumbs.db
 reports/*.html
 reports/*.tex
 reports/*.pdf
+!reports/bhp-vale-analysis.pdf
 
 # Secrets
 .env
